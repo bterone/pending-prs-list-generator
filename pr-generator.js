@@ -190,7 +190,10 @@ class PRMarkdownGenerator {
    * Fetch review threads via the GraphQL API. REST does not expose whether a
    * thread is resolved, nor whether a comment is a pending (draft) one, so we
    * query reviewThreads directly. Requires an authenticated token. Returns each
-   * thread as { isResolved, comments: [{ login, type, state }] }.
+   * thread as { isResolved, comments: [{ login, type, state }] }, comments in
+   * chronological order. We take the LAST 100 comments of each thread so the
+   * most recent reply is always included, which decides whether the author has
+   * already responded to it.
    */
   async fetchReviewThreads(owner, repo, number, headers) {
     const query = `
@@ -200,7 +203,7 @@ class PRMarkdownGenerator {
             reviewThreads(first: 100) {
               nodes {
                 isResolved
-                comments(first: 50) {
+                comments(last: 100) {
                   nodes {
                     state
                     author { login __typename }
@@ -286,12 +289,15 @@ class PRMarkdownGenerator {
   }
 
   /**
-   * Get the unresolved review threads that are awaiting the PR author.
+   * Get the unresolved review threads raised by reviewers.
    * A thread counts when it is not resolved and has at least one SUBMITTED
    * comment from a real reviewer (not the PR author, not a bot). Pending
    * (draft) comments are ignored - those belong to the viewer's own unsent
    * review, not to the author's to-do list.
-   * Returns [{ reviewers: [login, ...] }].
+   * `authorReplied` is true when the latest submitted, non-bot comment in the
+   * thread is from the PR author: they have responded and the next move is
+   * the reviewer's.
+   * Returns [{ reviewers: [login, ...], authorReplied: boolean }].
    */
   getOpenThreads(pr) {
     if (!pr.reviewThreads) return [];
@@ -303,24 +309,82 @@ class PRMarkdownGenerator {
       if (thread.isResolved) continue;
 
       const reviewers = new Set();
+      let lastCommenter = null;
       for (const comment of thread.comments) {
         if (comment.state && comment.state !== 'SUBMITTED') continue; // skip drafts
-        if (comment.login === author) continue;
         if (this.isBot(comment.login, comment.type)) continue;
-        reviewers.add(comment.login);
+        lastCommenter = comment.login;
+        if (comment.login !== author) reviewers.add(comment.login);
       }
 
-      if (reviewers.size > 0) open.push({ reviewers: [...reviewers] });
+      if (reviewers.size > 0) {
+        open.push({ reviewers: [...reviewers], authorReplied: lastCommenter === author });
+      }
     }
 
     return open;
   }
 
   /**
+   * Open threads still in the author's hands: some reviewer on the thread has
+   * NOT been re-requested. Threads whose reviewers are all re-requested are
+   * already back with the reviewers (handled by "Requires review").
+   */
+  getUnrequestedOpenThreads(pr) {
+    const requested = this.getRequestedReviewers(pr);
+    return this.getOpenThreads(pr).filter(thread =>
+      thread.reviewers.some(reviewer => !requested.has(reviewer))
+    );
+  }
+
+  /**
+   * Open, un-re-requested threads the author has not yet replied to.
+   */
+  getThreadsToFix(pr) {
+    return this.getUnrequestedOpenThreads(pr).filter(thread => !thread.authorReplied);
+  }
+
+  /**
+   * Open, un-re-requested threads the author has already replied to, i.e.
+   * fixed and responded, waiting on the reviewer to look again.
+   */
+  getThreadsAwaitingReReview(pr) {
+    return this.getUnrequestedOpenThreads(pr).filter(thread => thread.authorReplied);
+  }
+
+  /**
+   * Reviewers (not re-requested) on threads the author has already replied to.
+   */
+  getReReviewersNeeded(pr) {
+    const requested = this.getRequestedReviewers(pr);
+    const reviewers = new Set();
+    this.getThreadsAwaitingReReview(pr).forEach(thread => {
+      thread.reviewers.forEach(reviewer => {
+        if (!requested.has(reviewer)) reviewers.add(reviewer);
+      });
+    });
+    return [...reviewers];
+  }
+
+  /**
+   * True when every open thread still in the author's hands has already been
+   * replied to by the author: the fixes are in, but the reviewers have not been
+   * re-requested, so it needs a nudge for a re-review. Requires thread data
+   * (GITHUB_TOKEN); without it every such PR stays under "comments to fix".
+   */
+  isAwaitingReReview(pr) {
+    if (!pr.reviewThreads) return false;
+    return this.getThreadsToFix(pr).length === 0 &&
+      this.getThreadsAwaitingReReview(pr).length > 0;
+  }
+
+  /**
    * Check if the PR has comments for the author to fix.
    * The ball is in the author's court when there is an open (unresolved) thread
-   * whose reviewer has NOT been re-requested. If every open thread's reviewer is
-   * currently re-requested, the author has responded and it is review time again
+   * whose reviewer has NOT been re-requested and which the author has not yet
+   * replied to. If the author replied to every such thread, it needs a
+   * re-review instead ("Already fixed and responded to"). If every open
+   * thread's reviewer is currently re-requested, it is review time again
    * (handled by "Requires review").
    */
   hasCommentsToFix(pr) {
@@ -328,9 +392,7 @@ class PRMarkdownGenerator {
 
     // Preferred path: use real thread-resolution data from GraphQL
     if (pr.reviewThreads) {
-      return this.getOpenThreads(pr).some(thread =>
-        thread.reviewers.some(reviewer => !requested.has(reviewer))
-      );
+      return this.getThreadsToFix(pr).length > 0;
     }
 
     // Fallback (no token / GraphQL unavailable): any non-bot commenter who has
@@ -476,12 +538,15 @@ class PRMarkdownGenerator {
    *   1. High priority (label-based escalation)
    *   2. Review pending comments (I have an unsubmitted draft review)
    *   3. Broken CI
-   *   4. Have some comments to fix (open thread, reviewer not re-requested)
-   *   5. Need one more approval (exactly 1 approval)
-   *   6. Needs approvals from prolific commenters (2+ comments, not approved)
-   *   7. Requires review (0 approvals, nothing outstanding)
-   *   8. Needs merging (2+ approvals, no blockers)
-   *   9. Uncategorized (safety net)
+   *   4. Have some comments to fix (open thread, reviewer not re-requested,
+   *      author has not replied)
+   *   5. Already fixed and responded to, requires re-review (author replied to
+   *      every such open thread, reviewer not re-requested)
+   *   6. Need one more approval (exactly 1 approval)
+   *   7. Needs approvals from prolific commenters (2+ comments, not approved)
+   *   8. Requires review (0 approvals, nothing outstanding)
+   *   9. Needs merging (2+ approvals, no blockers)
+   *  10. Uncategorized (safety net)
    */
   categorizePRs(prs) {
     const categories = {
@@ -489,6 +554,7 @@ class PRMarkdownGenerator {
       reviewPendingComments: [],
       brokenCI: [],
       hasCommentsToFix: [],
+      awaitingReReview: [],
       needOneMoreApproval: [],
       needsProlificCommentersApproval: [],
       requiresReview: [],
@@ -507,6 +573,7 @@ class PRMarkdownGenerator {
       const approvalCount = approvals.length;
       const prolificCommentersWithoutApproval = this.getProlificCommentersWithoutApproval(pr);
       const hasCommentsToFixFlag = this.hasCommentsToFix(pr);
+      const isAwaitingReReview = this.isAwaitingReReview(pr);
       const hasFailedCI = this.hasFailedStatusChecks(pr);
       const hasPendingReview = this.hasPendingReviewByViewer(pr);
       const isHighPriority = this.hasHighPriorityLabel(pr);
@@ -526,6 +593,11 @@ class PRMarkdownGenerator {
       // Comments to fix: open thread whose reviewer has not been re-requested
       else if (hasCommentsToFixFlag) {
         categories.hasCommentsToFix.push(pr);
+      }
+      // Author replied to every open thread, but the reviewer has not been
+      // re-requested — needs a re-review
+      else if (isAwaitingReReview) {
+        categories.awaitingReReview.push(pr);
       }
       // Need one more approval (exactly 1) — takes priority over prolific commenters
       else if (approvalCount === 1) {
@@ -638,11 +710,21 @@ class PRMarkdownGenerator {
     if (categories.hasCommentsToFix.length > 0) {
       markdown += `## Have some comments to fix :wrench:\n`;
       categories.hasCommentsToFix.forEach(pr => {
-        const openCount = this.getOpenThreads(pr).length;
+        const openCount = this.getThreadsToFix(pr).length;
         const detail = openCount > 0
           ? ` (${openCount} open thread${openCount !== 1 ? 's' : ''})`
           : '';
         markdown += `- [${pr.title}](${pr.html_url})${detail}\n`;
+      });
+      markdown += `\n`;
+    }
+
+    if (categories.awaitingReReview.length > 0) {
+      markdown += `## Already fixed and responded to, requires re-review :eyes:\n`;
+      categories.awaitingReReview.forEach(pr => {
+        const repliedCount = this.getThreadsAwaitingReReview(pr).length;
+        const reviewers = this.getReReviewersNeeded(pr).join(', ');
+        markdown += `- [${pr.title}](${pr.html_url}) (${repliedCount} replied thread${repliedCount !== 1 ? 's' : ''}, waiting for: ${reviewers})\n`;
       });
       markdown += `\n`;
     }

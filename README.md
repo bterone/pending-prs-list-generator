@@ -108,6 +108,9 @@ Total PRs: 45
 - [API improvements](https://github.com/bterone/repo/pull/131) (5 open threads)
 - [UI enhancements](https://github.com/bterone/repo/pull/132) (3 open threads)
 
+## Already fixed and responded to, requires re-review :eyes:
+- [Refactor auth middleware](https://github.com/bterone/repo/pull/137) (2 replied threads, waiting for: user3)
+
 ## Need one more approval :white_check_mark:
 - [Fix critical memory leak in hooks](https://github.com/bterone/repo/pull/125) (approved by user1)
 - [Update dependencies](https://github.com/bterone/repo/pull/126) (approved by user2)
@@ -155,16 +158,17 @@ The script organizes PRs into the following categories. A PR lands in the **firs
 1. **High Priority** 🚨 - PRs with priority labels (urgent, critical, high priority)
 2. **Review pending comments** 🤪 - You have an unsubmitted draft (pending) review on the PR - a reminder to finish and submit it
 3. **Broken CI** ❌ - One or more failing status checks / check runs on the head commit (latest run per check only; superseded/cancelled runs are ignored)
-4. **Have some comments to fix** 🔧 - An unresolved review thread whose reviewer has **not** been re-requested, so the ball is in the author's court
-5. **Need one more approval** ✅ - PRs with exactly 1 approval (minimum target is 2). Ranks above prolific commenters
-6. **Needs approvals from prolific commenters** ✨ - Someone with 2+ comments hasn't approved and isn't currently re-requested (excludes you and anyone whose re-review is already pending)
-7. **Requires review** ✍️ - Fewer than 2 approvals with nothing outstanding: no comments, or all threads resolved, or the reviewers have been re-requested. Effectively your review queue
-8. **Needs merging** 🤪 - PRs with 2+ approvals and no blockers, just waiting to be merged (merged/closed PRs drop off automatically since only open PRs are fetched)
-9. **Uncategorized** ❓ - Safety-net catch-all; normally empty
+4. **Have some comments to fix** 🔧 - An unresolved review thread whose reviewer has **not** been re-requested and that the author has **not** replied to yet, so the ball is in the author's court
+5. **Already fixed and responded to, requires re-review** 👀 - The author has replied to every such unresolved thread (the latest comment in each is theirs), but the reviewer has not been re-requested. The reviewers are listed so you know who to nudge
+6. **Need one more approval** ✅ - PRs with exactly 1 approval (minimum target is 2). Ranks above prolific commenters
+7. **Needs approvals from prolific commenters** ✨ - Someone with 2+ comments hasn't approved and isn't currently re-requested (excludes you and anyone whose re-review is already pending)
+8. **Requires review** ✍️ - Fewer than 2 approvals with nothing outstanding: no comments, or all threads resolved, or the reviewers have been re-requested. Effectively your review queue
+9. **Needs merging** 🤪 - PRs with 2+ approvals and no blockers, just waiting to be merged (merged/closed PRs drop off automatically since only open PRs are fetched)
+10. **Uncategorized** ❓ - Safety-net catch-all; normally empty
 
-The key distinction between **Have some comments to fix** and **Requires review** is *whose court the ball is in*: an open thread whose reviewer has not been re-requested means the author still owes a response (comments to fix), whereas a resolved thread or a re-requested reviewer means it's back to the reviewers (requires review).
+The key distinction between **Have some comments to fix**, **Already fixed and responded to** and **Requires review** is *whose court the ball is in*: an open thread the author hasn't replied to means the author still owes a response (comments to fix); an open thread where the author replied last but the reviewer wasn't re-requested means the reviewer needs a nudge (already fixed, requires re-review); a resolved thread or a re-requested reviewer means it's back in the normal review flow (requires review). If a PR has a mix, any thread still waiting on the author keeps it under **Have some comments to fix**.
 
-> **Note:** Review-thread resolution and the "Review pending comments" reminder use GitHub's GraphQL/authenticated API and require a `GITHUB_TOKEN`. Without a token, "comments to fix" falls back to a re-request heuristic only (any commenter not currently re-requested), and draft-review reminders are unavailable. Team review requests are not expanded into individual members, so a reviewer requested only via a team is not counted as re-requested.
+> **Note:** Review-thread resolution, the "Already fixed and responded to" split and the "Review pending comments" reminder use GitHub's GraphQL/authenticated API and require a `GITHUB_TOKEN`. Without a token, "comments to fix" falls back to a re-request heuristic only (any commenter not currently re-requested), replied-to threads can't be told apart, and draft-review reminders are unavailable. Team review requests are not expanded into individual members, so a reviewer requested only via a team is not counted as re-requested.
 
 ## Supported Priority Labels
 
