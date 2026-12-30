@@ -3,9 +3,26 @@
 const axios = require('axios');
 const fs = require('fs');
 
+const DEFAULT_REQUIRED_APPROVALS = 2;
+
+/**
+ * Parse the REQUIRED_APPROVALS environment variable.
+ * Unset or blank means the default; anything but a positive integer throws.
+ */
+function parseRequiredApprovals(value) {
+  const trimmed = (value || '').trim();
+  if (!trimmed) return DEFAULT_REQUIRED_APPROVALS;
+  if (!/^0*[1-9]\d*$/.test(trimmed)) {
+    throw new Error(`REQUIRED_APPROVALS must be a positive whole number, got "${value}"`);
+  }
+  return Number(trimmed);
+}
+
 class PRMarkdownGenerator {
   constructor({ authorFilter = null, excludedAuthors = [] } = {}) {
     this.githubToken = process.env.GITHUB_TOKEN;
+    // Approvals a PR needs before it counts as ready to merge.
+    this.requiredApprovals = parseRequiredApprovals(process.env.REQUIRED_APPROVALS);
     this.baseURL = 'https://api.github.com';
     // Login of the authenticated token owner ("me"); resolved lazily.
     this.viewerLogin = null;
@@ -532,6 +549,14 @@ class PRMarkdownGenerator {
   }
 
   /**
+   * True when the PR has been approved and is exactly one approval short of
+   * the required number. A PR with no approvals still needs its first review.
+   */
+  needsOneMoreApproval(approvalCount) {
+    return approvalCount > 0 && approvalCount === this.requiredApprovals - 1;
+  }
+
+  /**
    * Categorize PRs based on the review criteria.
    *
    * Priority order (a PR lands in the first bucket it matches):
@@ -542,10 +567,10 @@ class PRMarkdownGenerator {
    *      author has not replied)
    *   5. Already fixed and responded to, requires re-review (author replied to
    *      every such open thread, reviewer not re-requested)
-   *   6. Need one more approval (exactly 1 approval)
+   *   6. Need one more approval (approved, one short of requiredApprovals)
    *   7. Needs approvals from prolific commenters (2+ comments, not approved)
-   *   8. Requires review (0 approvals, nothing outstanding)
-   *   9. Needs merging (2+ approvals, no blockers)
+   *   8. Requires review (fewer approvals than required, nothing outstanding)
+   *   9. Needs merging (requiredApprovals reached, no blockers)
    *  10. Uncategorized (safety net)
    */
   categorizePRs(prs) {
@@ -599,21 +624,21 @@ class PRMarkdownGenerator {
       else if (isAwaitingReReview) {
         categories.awaitingReReview.push(pr);
       }
-      // Need one more approval (exactly 1) — takes priority over prolific commenters
-      else if (approvalCount === 1) {
+      // Need one more approval — takes priority over prolific commenters
+      else if (this.needsOneMoreApproval(approvalCount)) {
         categories.needOneMoreApproval.push(pr);
       }
       // Needs approvals from prolific commenters (2+ comments, not yet approved)
       else if (prolificCommentersWithoutApproval.length > 0) {
         categories.needsProlificCommentersApproval.push(pr);
       }
-      // Requires review (no approvals, nothing outstanding)
-      else if (approvalCount === 0) {
+      // Requires review (not enough approvals, nothing outstanding)
+      else if (approvalCount < this.requiredApprovals) {
         categories.requiresReview.push(pr);
       }
-      // Needs merging (2+ approvals, no blockers — just forgot to merge).
+      // Needs merging (enough approvals, no blockers — just forgot to merge).
       // Merged/closed PRs never reach here because only open PRs are fetched.
-      else if (approvalCount >= 2) {
+      else if (approvalCount >= this.requiredApprovals) {
         categories.needsMerging.push(pr);
       }
       // Safety net: should stay empty, catches anything a future rule misses
@@ -679,9 +704,9 @@ class PRMarkdownGenerator {
       categories.highPriority.forEach(pr => {
         const approvals = this.getApprovals(pr);
         const approvalCount = approvals.length;
-        const status = approvalCount === 0 ? 'needs review' :
-          approvalCount === 1 ? 'needs one more approval' :
-            'ready to merge';
+        const status = approvalCount >= this.requiredApprovals ? 'ready to merge' :
+          this.needsOneMoreApproval(approvalCount) ? 'needs one more approval' :
+            'needs review';
         markdown += `- [${pr.title}](${pr.html_url}) (${status})\n`;
       });
       markdown += `\n`;
@@ -732,9 +757,8 @@ class PRMarkdownGenerator {
     if (categories.needOneMoreApproval.length > 0) {
       markdown += `## Need one more approval :white_check_mark:\n`;
       categories.needOneMoreApproval.forEach(pr => {
-        const approvals = this.getApprovals(pr);
-        const approverName = approvals.length > 0 ? approvals[0].user.login : 'unknown';
-        markdown += `- [${pr.title}](${pr.html_url}) (approved by ${approverName})\n`;
+        const approverNames = this.getApprovals(pr).map(a => a.user.login).join(', ');
+        markdown += `- [${pr.title}](${pr.html_url}) (approved by ${approverNames})\n`;
       });
       markdown += `\n`;
     }
@@ -761,7 +785,7 @@ class PRMarkdownGenerator {
       categories.needsMerging.forEach(pr => {
         const approvals = this.getApprovals(pr);
         const approvalCount = approvals.length;
-        markdown += `- [${pr.title}](${pr.html_url}) (${approvalCount} approvals)\n`;
+        markdown += `- [${pr.title}](${pr.html_url}) (${approvalCount} approval${approvalCount !== 1 ? 's' : ''})\n`;
       });
       markdown += `\n`;
     }
@@ -908,6 +932,9 @@ Environment Variables:
   GITHUB_TOKEN  GitHub personal access token (recommended for higher rate limits;
                 required to detect resolved vs open review threads and your own
                 pending draft reviews via GraphQL)
+  REQUIRED_APPROVALS
+                Approvals a PR needs before it is listed under "Needs merging"
+                (positive whole number, default: ${DEFAULT_REQUIRED_APPROVALS})
 
 Features:
   - Fetches all open pull requests from one or multiple repositories
@@ -964,7 +991,13 @@ Features:
     process.exit(1);
   }
 
-  const generator = new PRMarkdownGenerator({ authorFilter, excludedAuthors });
+  let generator;
+  try {
+    generator = new PRMarkdownGenerator({ authorFilter, excludedAuthors });
+  } catch (error) {
+    console.error(`❌ Error: ${error.message}`);
+    process.exit(1);
+  }
   await generator.generatePRMarkdown(repositories, outputFile);
 }
 

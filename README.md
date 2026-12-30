@@ -160,10 +160,10 @@ The script organizes PRs into the following categories. A PR lands in the **firs
 3. **Broken CI** ❌ - One or more failing status checks / check runs on the head commit (latest run per check only; superseded/cancelled runs are ignored)
 4. **Have some comments to fix** 🔧 - An unresolved review thread whose reviewer has **not** been re-requested and that the author has **not** replied to yet, so the ball is in the author's court
 5. **Already fixed and responded to, requires re-review** 👀 - The author has replied to every such unresolved thread (the latest comment in each is theirs), but the reviewer has not been re-requested. The reviewers are listed so you know who to nudge
-6. **Need one more approval** ✅ - PRs with exactly 1 approval (minimum target is 2). Ranks above prolific commenters
+6. **Need one more approval** ✅ - PRs with at least 1 approval that are exactly one short of `REQUIRED_APPROVALS` (default 2, so exactly 1 approval). Unused when `REQUIRED_APPROVALS=1`. Ranks above prolific commenters
 7. **Needs approvals from prolific commenters** ✨ - Someone with 2+ comments hasn't approved and isn't currently re-requested (excludes you and anyone whose re-review is already pending)
-8. **Requires review** ✍️ - Fewer than 2 approvals with nothing outstanding: no comments, or all threads resolved, or the reviewers have been re-requested. Effectively your review queue
-9. **Needs merging** 🤪 - PRs with 2+ approvals and no blockers, just waiting to be merged (merged/closed PRs drop off automatically since only open PRs are fetched)
+8. **Requires review** ✍️ - Fewer than `REQUIRED_APPROVALS` approvals with nothing outstanding: no comments, or all threads resolved, or the reviewers have been re-requested. Effectively your review queue
+9. **Needs merging** 🤪 - PRs with at least `REQUIRED_APPROVALS` approvals (default 2) and no blockers, just waiting to be merged (merged/closed PRs drop off automatically since only open PRs are fetched)
 10. **Uncategorized** ❓ - Safety-net catch-all; normally empty
 
 The key distinction between **Have some comments to fix**, **Already fixed and responded to** and **Requires review** is *whose court the ball is in*: an open thread the author hasn't replied to means the author still owes a response (comments to fix); an open thread where the author replied last but the reviewer wasn't re-requested means the reviewer needs a nudge (already fixed, requires re-review); a resolved thread or a re-requested reviewer means it's back in the normal review flow (requires review). If a PR has a mix, any thread still waiting on the author keeps it under **Have some comments to fix**.
@@ -181,6 +181,11 @@ The script automatically detects these labels as high priority:
 ## Environment Variables
 
 - `GITHUB_TOKEN` - GitHub personal access token. Recommended for higher rate limits and private repos, and **required** to detect resolved vs open review threads and your own pending draft reviews (the GraphQL API does not allow anonymous access)
+- `REQUIRED_APPROVALS` - How many approvals a PR needs before it is listed under **Needs merging**. Positive whole number, default `2`. Set it to `1` if a single approval is enough:
+
+  ```bash
+  REQUIRED_APPROVALS=1 node pr-generator.js owner/repo
+  ```
 
 ## Requirements
 
